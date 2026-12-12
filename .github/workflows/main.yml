@@ -1,0 +1,97 @@
+
+name: Build REDLINE for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'optimax-game-center-windows-project.zip'
+      - '.github/workflows/main.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Baixar arquivos
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Extrair e validar REDLINE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:GITHUB_WORKSPACE
+          $zip = Join-Path $root 'optimax-game-center-windows-project.zip'
+
+          if (!(Test-Path -LiteralPath $zip -PathType Leaf)) {
+            Write-Host 'Arquivos na raiz do repositorio:'
+            Get-ChildItem -LiteralPath $root -Force | ForEach-Object { Write-Host $_.Name }
+            throw 'Arquivo optimax-game-center-windows-project.zip nao encontrado na raiz. Envie esse arquivo e faca Commit changes.'
+          }
+
+          $destination = Join-Path $root 'build-src'
+          if (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination -Force
+
+          $manifest = Join-Path $destination 'package.json'
+          if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
+            Write-Host 'Conteudo extraido:'
+            Get-ChildItem -LiteralPath $destination -Recurse -File | Select-Object -First 40 | ForEach-Object { Write-Host $_.FullName }
+            throw 'O ZIP precisa conter package.json diretamente na raiz interna. Use o ZIP novo fornecido pelo ChatGPT.'
+          }
+
+          $pkg = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          if ($pkg.name -ne 'redline-performance' -or !$pkg.scripts.'dist:win') {
+            throw 'O package.json encontrado nao corresponde ao projeto REDLINE ou nao possui dist:win.'
+          }
+
+          Write-Host "Projeto validado: $($pkg.name) versao $($pkg.version)"
+
+      - name: Instalar dependencias
+        working-directory: build-src
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm install falhou.' }
+
+      - name: Conferir dependencias de animacao
+        working-directory: build-src
+        shell: pwsh
+        run: |
+          npm ls framer-motion motion-dom motion-utils
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencias do Framer Motion inconsistentes.' }
+
+      - name: Testar e compilar REDLINE
+        working-directory: build-src
+        shell: pwsh
+        run: |
+          npm run dist:win
+          if ($LASTEXITCODE -ne 0) { throw 'Os testes ou a compilacao do REDLINE falharam.' }
+
+      - name: Conferir executavel gerado
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath 'build-src/release' -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+          if ($files.Count -eq 0) { throw 'A compilacao terminou sem gerar nenhum EXE.' }
+          $files | ForEach-Object { Write-Host "EXE gerado: $($_.Name) ($([math]::Round($_.Length / 1MB, 2)) MB)" }
+
+      - name: Disponibilizar REDLINE
+        uses: actions/upload-artifact@v4
+        with:
+          name: REDLINE-Performance-Windows
+          path: build-src/release/*.exe
+          if-no-files-found: error
+          retention-days: 14
